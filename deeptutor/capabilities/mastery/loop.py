@@ -378,6 +378,25 @@ class MasteryLoopCapability:
                 "successful receipt. Do not delay teaching with repeated optional profile retries."
             )
         if state.get("quiz_requested") and not state.get("card_posted"):
+            if state.get("quiz_retry_exhausted"):
+                # The graceful-failure round already ran; let the turn end.
+                return None
+            attempts = int(state.get("quiz_retry_count", 0))
+            if attempts >= 2:
+                # Cap the retry loop. A model that keeps re-issuing the same
+                # failing mastery_quiz (a paraphrasing/weak model whose quote
+                # never matches the source) would otherwise loop here for many
+                # minutes. Bound it: one final honest-failure round, then end.
+                state["quiz_retry_exhausted"] = True
+                return (
+                    "The selected mastery_quiz has failed source verification repeatedly "
+                    "and cannot be delivered this turn. Do not call mastery_quiz again. "
+                    "Conclude the turn: tell the learner the practice question could not "
+                    "be verified against the source and was not posted, then continue with "
+                    "the next objective or a different approach. Do not claim the question "
+                    "was delivered."
+                )
+            state["quiz_retry_count"] = attempts + 1
             return (
                 "This turn selected mastery_quiz, but no question card was successfully "
                 "posted. Inspect the tool error and retry mastery_quiz with corrected "

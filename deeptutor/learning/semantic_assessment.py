@@ -33,6 +33,39 @@ def _comparable(text: str) -> str:
     return " ".join(text.split())
 
 
+#: Minimum fraction of a quote's content words that must occur in the source
+#: for the semantic fallback (see :func:`_support_contract`) to accept it as
+#: "adapted". High enough to reject a genuinely unsupported quote, low enough
+#: to accept a faithful transcription whose parsed text differs at the word
+#: level (OCR/layout) and so fails the exact and normalized substring checks.
+_QUOTE_CONTAINMENT_THRESHOLD = 0.85
+
+_STOPWORDS = frozenset(
+    """a an the and or but if then else of in on at to for from by with without about into over under is are was were be been being do does did have has had will would can could should may might must not no yes i you he she it we they me him her us them this that these those as than too very just also""".split()
+)
+
+
+def _content_tokens(text: str) -> set[str]:
+    """Lower-cased content words (stopwords and single characters removed)."""
+    text = _comparable(text).lower()
+    text = re.sub(r"[^0-9a-z'\u00c0-\uffff]+", " ", text)
+    return {tok for tok in text.split() if len(tok) > 1 and tok not in _STOPWORDS}
+
+
+def _quote_containment(quote: str, source_text: str) -> float:
+    """Fraction of the quote's content words that occur in ``source_text``.
+
+    Order-independent (bag-of-words containment): a faithful transcription
+    whose words are reordered or reformatted still scores high, while a
+    genuinely different passage scores low.
+    """
+    quote_tokens = _content_tokens(quote)
+    if not quote_tokens:
+        return 0.0
+    source_tokens = _content_tokens(source_text)
+    return len(quote_tokens & source_tokens) / len(quote_tokens)
+
+
 class AssessmentUnavailable(ValueError):
     pass
 
@@ -484,7 +517,22 @@ def _support_contract(question, sources, data, skipped_note: str = ""):
                 needle not in _comparable(sources[index]["text"])
                 and needle not in _comparable(sources[index]["quote"])
             ):
-                raise SourceQuoteMismatch("Question support quote is absent from the source.")
+                # Semantic fallback: accept a clearly-grounded quote (same
+                # content words, reformatted/reworded) as "adapted" instead of
+                # failing the turn. This bridges the gap where a vision model
+                # transcribes a page whose parsed text differs at the word
+                # level (OCR/layout), which the exact and normalized substring
+                # checks above cannot match. The provenance below already
+                # downgrades to "adapted" when the stem/answer are not verbatim,
+                # so an accepted paraphrase is never labelled "original".
+                in_text = _quote_containment(quote, sources[index]["text"])
+                in_quote = (
+                    _quote_containment(quote, sources[index]["quote"])
+                    if sources[index].get("quote")
+                    else 0.0
+                )
+                if max(in_text, in_quote) < _QUOTE_CONTAINMENT_THRESHOLD:
+                    raise SourceQuoteMismatch("Question support quote is absent from the source.")
     # A choice label occurring somewhere on a page cannot prove the original
     # answer-key relationship. Conservatively label such questions adapted.
     exact_original = not question.choice_map and any(
